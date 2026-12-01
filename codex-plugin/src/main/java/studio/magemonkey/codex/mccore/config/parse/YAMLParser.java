@@ -175,8 +175,9 @@ public class YAMLParser {
 
             try {
                 String key = entry.substring(indent, entry.indexOf(':'));
-                if ((key.charAt(0) == '\'' && key.charAt(key.length() - 1) == '\'') || (key.charAt(0) == '"'
-                        && key.charAt(key.length() - 1) == '"')) {
+                if (key.length() > 1 && key.charAt(0) == '"' && key.charAt(key.length() - 1) == '"') {
+                    key = unescapeDoubleQuoted(key.substring(1, key.length() - 1));
+                } else if (key.charAt(0) == '\'' && key.charAt(key.length() - 1) == '\'') {
                     key = key.substring(1, key.length() - 1);
                 }
                 data.setComments(key, comments);
@@ -201,7 +202,8 @@ public class YAMLParser {
                             continue;
                         }
 
-                        String str = lines[i].substring(listIndent + 2);
+                        String  str          = lines[i].substring(listIndent + 2);
+                        boolean doubleQuoted = str.length() > 0 && str.charAt(0) == '"';
                         if (str.length() > 0 && str.charAt(0) == quote)
                             while (str.length() > 0 && str.charAt(0) == quote) str = str.substring(1, str.length() - 1);
                         else if (str.length() > 0 && str.charAt(0) == '"')
@@ -209,8 +211,7 @@ public class YAMLParser {
                         else if (str.length() > 0 && str.charAt(0) == '\'')
                             while (str.length() > 0 && str.charAt(0) == '\'') str = str.substring(1, str.length() - 1);
 
-                        str = str.replace("\\'", "'").replace("\\\"", "\"");
-                        stringList.add(str);
+                        stringList.add(unescape(str, doubleQuoted));
                     }
                     data.set(key, stringList);
                     i--;
@@ -223,10 +224,11 @@ public class YAMLParser {
                     List<String> list  = new ArrayList<>();
 
                     for (String part : parts) {
-                        if (part.startsWith("'") || part.startsWith("\"")) {
+                        boolean doubleQuoted = part.startsWith("\"");
+                        if (part.startsWith("'") || doubleQuoted) {
                             part = part.substring(1, part.length() - 1);
                         }
-                        part = part.replace("\\'", "'").replace("\\\"", "\"");
+                        part = unescape(part, doubleQuoted);
                         if (!part.isBlank()) list.add(part);
                     }
                     data.set(key, list);
@@ -254,13 +256,14 @@ public class YAMLParser {
 
                 // Regular value
                 else {
-                    String str = entry.substring(entry.indexOf(':') + 2);
-                    Object value;
+                    String  str          = entry.substring(entry.indexOf(':') + 2);
+                    boolean doubleQuoted = str.charAt(0) == '"';
+                    Object  value;
                     if (str.charAt(0) == quote) value = str.substring(1, str.length() - 1);
                     else if (str.charAt(0) == '\'') value = str.substring(1, str.length() - 1);
-                    else if (str.charAt(0) == '"') value = str.substring(1, str.length() - 1);
+                    else if (doubleQuoted) value = str.substring(1, str.length() - 1);
                     else value = str;
-                    value = value.toString().replace("\\'", "'").replace("\\\"", "\"");
+                    value = unescape(value.toString(), doubleQuoted);
 
                     if (value.equals("[]")) value = new ArrayList<>();
                     data.set(key, value);
@@ -317,7 +320,7 @@ public class YAMLParser {
             } else {
                 if (!quoteChar.isBlank() && str.endsWith(quoteChar)) {
                     multiLine.append(str.substring(1, str.length() - 1));
-                    return multiLine.toString();
+                    return quoteChar.equals("\"") ? unescapeDoubleQuoted(multiLine.toString()) : multiLine.toString();
                 }
                 multiLine.append(str.substring(quoteChar.length()));
             }
@@ -340,8 +343,63 @@ public class YAMLParser {
                 boolean inList = i + 1 < lines.length && countSpaces(lines[i + 1]) > indent;
                 if (!inList) break;
             }
+            if (quoteChar.equals("\"")) return unescapeDoubleQuoted(multiLine.toString());
         }
         return multiLine.toString();
+    }
+
+    /**
+     * Undoes the escaping of a quoted scalar whose surrounding quotes were already removed.
+     *
+     * @param str          the scalar's text
+     * @param doubleQuoted whether the scalar was wrapped in double quotes
+     * @return the scalar's value
+     */
+    private static String unescape(String str, boolean doubleQuoted) {
+        if (doubleQuoted) return unescapeDoubleQuoted(str);
+        // Single-quoted and plain scalars keep the parser's long-standing handling
+        return str.replace("\\'", "'").replace("\\\"", "\"");
+    }
+
+    /**
+     * Undoes the backslash escapes a YAML writer uses inside a double-quoted string:
+     * {@code \\} becomes {@code \}, {@code \"} becomes {@code "} and {@code \'} becomes {@code '}.
+     * <p>
+     * Standard YAML writers (such as the Fabled web editor) write a regex like {@code \(} as
+     * {@code "\\("}, so without this the value reached plugins with its backslash doubled.
+     * Any other backslash sequence, such as {@code \(} or {@code \n}, is kept as written so
+     * hand-written files that rely on the old behaviour keep working.
+     *
+     * @param str the text between the double quotes
+     * @return the unescaped value
+     */
+    static String unescapeDoubleQuoted(String str) {
+        if (str.indexOf('\\') < 0) return str;
+
+        StringBuilder result = new StringBuilder(str.length());
+        for (int j = 0; j < str.length(); j++) {
+            char c = str.charAt(j);
+            if (c == '\\' && j + 1 < str.length()) {
+                char next = str.charAt(j + 1);
+                if (next == '\\' || next == '"' || next == '\'') {
+                    result.append(next);
+                    j++;
+                    continue;
+                }
+            }
+            result.append(c);
+        }
+        return result.toString();
+    }
+
+    /**
+     * Escapes a value so it can be written between double quotes and read back unchanged.
+     *
+     * @param str the value to escape
+     * @return the escaped text, without the surrounding quotes
+     */
+    static String escapeDoubleQuoted(String str) {
+        return str.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     /**
@@ -434,13 +492,8 @@ public class YAMLParser {
             if (key.matches("^[a-zA-Z0-9_]+$")) {
                 builder.append(key);
             } else {
-                if (key.contains(quote + "")) {
-                    String tempKey   = key;
-                    String tempQuote = "\"";
-                    if (tempKey.contains(tempQuote)) {
-                        tempKey = tempKey.replace(tempQuote + "", "\\" + tempQuote);
-                    }
-                    builder.append(tempQuote).append(tempKey).append(tempQuote);
+                if (key.contains(quote + "") || quote == '"') {
+                    builder.append('"').append(escapeDoubleQuoted(key)).append('"');
                 } else {
                     builder.append(quote).append(key).append(quote);
                 }
@@ -493,9 +546,9 @@ public class YAMLParser {
     private void writeValue(StringBuilder builder, Object value, char quote) {
         if (value instanceof Number) {
             builder.append(value);
-        } else if (value.toString().contains("" + quote)) {
+        } else if (value.toString().contains("" + quote) || quote == '"') {
             builder.append('"');
-            builder.append(value);
+            builder.append(escapeDoubleQuoted(value.toString()));
             builder.append('"');
         } else {
             builder.append(quote);
