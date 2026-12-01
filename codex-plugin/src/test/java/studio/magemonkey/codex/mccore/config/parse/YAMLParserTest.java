@@ -211,6 +211,78 @@ class YAMLParserTest {
         assertEquals(expected, text);
     }
 
+    // A regex like the ones Fabled's Value Lore mechanics use: \( and \) match literal brackets
+    private static final String REGEX = "Damage: .+ \\(([+-]?[0-9]+([.,][0-9]+)?)\\)";
+
+    @Test
+    void parseText_doubleQuotedValue_unescapesBackslashes() {
+        // How the Fabled web editor (the "yaml" npm library) writes the regex above
+        String text = "regex: \"Damage: .+ \\\\(([+-]?[0-9]+([.,][0-9]+)?)\\\\)\"";
+
+        DataSection data = yamlParser.parseText(text);
+
+        assertEquals(REGEX, data.getString("regex"));
+    }
+
+    @Test
+    void parseText_doubleQuotedValue_unescapesQuotes() {
+        DataSection data = yamlParser.parseText("value: \"say \\\"hi\\\" and \\'bye\\'\"");
+
+        assertEquals("say \"hi\" and 'bye'", data.getString("value"));
+    }
+
+    @Test
+    void parseText_doubleQuotedValue_keepsUnknownEscapes() {
+        // Hand-written files that put a single backslash inside double quotes must keep working
+        DataSection data = yamlParser.parseText("regex: \"Damage: .+ \\(([+-]?[0-9]+([.,][0-9]+)?)\\)\"\n"
+                + "newline: \"one\\ntwo\"");
+
+        assertEquals(REGEX, data.getString("regex"));
+        assertEquals("one\\ntwo", data.getString("newline"));
+    }
+
+    @Test
+    void parseText_singleQuotedAndPlainValues_keepBackslashes() {
+        DataSection data = yamlParser.parseText("single: 'Damage: .+ \\(([+-]?[0-9]+([.,][0-9]+)?)\\)'\n"
+                + "plain: \\(([+-]?[0-9]+([.,][0-9]+)?)\\)");
+
+        assertEquals(REGEX, data.getString("single"));
+        assertEquals("\\(([+-]?[0-9]+([.,][0-9]+)?)\\)", data.getString("plain"));
+    }
+
+    @Test
+    void parseText_doubleQuotedListEntries_unescapeBackslashes() {
+        DataSection data = yamlParser.parseText("list:\n- \"a\\\\b\"\n- 'c\\d'\ninline: [\"e\\\\f\", 'g\\h']");
+
+        assertEquals(java.util.List.of("a\\b", "c\\d"), data.getList("list"));
+        assertEquals(java.util.List.of("e\\f", "g\\h"), data.getList("inline"));
+    }
+
+    @Test
+    void parseText_doubleQuotedMultiline_unescapesBackslashes() {
+        DataSection data = yamlParser.parseText("value: \"first \\\\(\n  second \\\\)\"");
+
+        assertEquals("first \\( second \\)", data.getString("value"));
+    }
+
+    @Test
+    void dump_roundTripsBackslashesAndQuotes() {
+        DataSection data = new DataSection();
+        data.set("regex", REGEX);
+        data.set("apostrophe", "it's \\(x\\) and \\\\ \"quoted\"");
+        data.set("key\"with'back\\slash", "value");
+        data.set("list", java.util.List.of(REGEX, "it's \\\\"));
+
+        StringBuilder builder = new StringBuilder();
+        yamlParser.dump(data, builder, 0, '\'');
+        DataSection reloaded = yamlParser.parseText(builder.toString());
+
+        assertEquals(REGEX, reloaded.getString("regex"));
+        assertEquals("it's \\(x\\) and \\\\ \"quoted\"", reloaded.getString("apostrophe"));
+        assertEquals("value", reloaded.getString("key\"with'back\\slash"));
+        assertEquals(java.util.List.of(REGEX, "it's \\\\"), reloaded.getList("list"));
+    }
+
     @Test
     void parseText_list_parsesWithMultilineEntry() {
         String text =
